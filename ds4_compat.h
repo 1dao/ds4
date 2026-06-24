@@ -327,6 +327,9 @@ static inline struct tm *localtime_r(const time_t *timep, struct tm *result) {
 #ifndef PATH_MAX
 #define PATH_MAX 1024
 #endif
+#ifndef SSIZE_MAX
+#define SSIZE_MAX ((ssize_t)(((size_t)-1) >> 1))
+#endif
 
 #if defined(_MSC_VER)
 typedef unsigned int useconds_t;

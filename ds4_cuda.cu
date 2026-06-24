@@ -1,3 +1,8 @@
+#ifdef _WIN32
+/* Pull the Windows shim (winsock2 before windows.h) ahead of cuda_runtime.h,
+ * which includes windows.h, so ordering is correct. No-op on other platforms. */
+#include "ds4_compat.h"
+#endif
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <mma.h>
@@ -25,7 +30,11 @@
 #endif
 
 #define CUDA_QK_K 256
+#if defined(__GNUC__) && !defined(_WIN32)
 #define DS4_CUDA_UNUSED __attribute__((unused))
+#else
+#define DS4_CUDA_UNUSED
+#endif
 
 enum {
     /* attention_decode_mixed_kernel stores raw-window scores plus visible
@@ -2678,7 +2687,11 @@ extern "C" int ds4_gpu_set_model_fd_for_map(int fd, const void *model_map) {
         struct stat st;
         if (fstat(fd, &st) == 0 && st.st_size > 0) {
             g_model_file_size = (uint64_t)st.st_size;
+#ifndef _WIN32
+            /* st_blksize (O_DIRECT alignment hint) is Linux-only; MSVC's
+             * _stat64 has no such field. */
             if (st.st_blksize > 1) g_model_direct_align = (uint64_t)st.st_blksize;
+#endif
         }
 #if defined(__linux__) && defined(O_DIRECT)
         if (getenv("DS4_CUDA_NO_DIRECT_IO") == NULL) {

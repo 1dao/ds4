@@ -31,6 +31,7 @@ typedef INIT_ONCE          pthread_once_t;
 
 #define PTHREAD_ONCE_INIT          INIT_ONCE_STATIC_INIT
 #define PTHREAD_MUTEX_INITIALIZER  SRWLOCK_INIT
+#define PTHREAD_COND_INITIALIZER   CONDITION_VARIABLE_INIT
 
 /* ---- threads ---- */
 struct ds4_pthread_start { void *(*start)(void *); void *arg; };
