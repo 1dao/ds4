@@ -5395,6 +5395,11 @@ int ds4_dist_session_create(
         char *err,
         size_t errlen) {
     (void)owner;
+#ifdef _WIN32
+    if (errlen) snprintf(err, errlen,
+        "distributed inference is not supported on the Windows build");
+    return 1;
+#endif
     if (!out || !engine || !opt) {
         if (errlen) snprintf(err, errlen, "missing distributed session parameters");
         return 1;
@@ -8389,6 +8394,11 @@ static int dist_validate_layers_for_model(const ds4_dist_options *opt, uint32_t 
 }
 
 int ds4_dist_run(ds4_engine *engine, const ds4_dist_options *opt, const ds4_dist_generation_options *gen) {
+#ifdef _WIN32
+    (void)engine; (void)opt; (void)gen;
+    fprintf(stderr, "ds4: distributed inference is not supported on the Windows build\n");
+    return 1;
+#else
     if (!engine || !opt) {
         fprintf(stderr, "ds4: distributed runtime requires an open engine and options\n");
         return 1;
@@ -8411,4 +8421,5 @@ int ds4_dist_run(ds4_engine *engine, const ds4_dist_options *opt, const ds4_dist
 
     fprintf(stderr, "ds4: distributed runtime requested without a distributed role\n");
     return 1;
+#endif /* _WIN32 */
 }

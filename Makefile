@@ -15,10 +15,22 @@ LDLIBS ?= -lm -pthread
 METAL_SRCS := $(wildcard metal/*.metal)
 ROCM_SRCS := $(wildcard rocm/*.cuh)
 
+DS4_WINDOWS := $(filter MINGW% MSYS% CYGWIN%,$(UNAME_S))
+
 ifeq ($(UNAME_S),Darwin)
 METAL_LDLIBS := $(LDLIBS) -framework Foundation -framework Metal
 CORE_OBJS = ds4.o ds4_distributed.o ds4_ssd.o ds4_metal.o
 CPU_CORE_OBJS = ds4_cpu.o ds4_distributed.o ds4_ssd.o
+else ifneq ($(DS4_WINDOWS),)
+# ---- Windows / MinGW64 (CPU-only) -------------------------------------------
+# No GPU backend (Metal/CUDA/ROCm are not available here). The POSIX pieces
+# MinGW lacks are supplied by the force-included ds4_compat.h plus the drop-in
+# headers under compat/. ds4-agent (subprocess/regex/Chrome tooling) is not
+# built on Windows.
+CFLAGS += -DDS4_NO_GPU -D_FILE_OFFSET_BITS=64 -Icompat -I. -include ds4_compat.h \
+          -std=gnu11 -Wno-error=incompatible-pointer-types -Wno-error=int-conversion
+WIN_CORE_OBJS = ds4.o ds4_distributed.o ds4_ssd.o
+WIN_LDLIBS = -lws2_32 -lpthread -lm
 else
 CFLAGS += -D_GNU_SOURCE -fno-finite-math-only
 CUDA_HOME ?= /usr/local/cuda
@@ -76,6 +88,27 @@ cpu: ds4_cli_cpu.o ds4_server_cpu.o ds4_bench_cpu.o ds4_eval_cpu.o ds4_agent_cpu
 
 cuda-regression:
 	@echo "cuda-regression requires a CUDA build"
+else ifneq ($(DS4_WINDOWS),)
+all: ds4.exe ds4-server.exe ds4-bench.exe ds4-eval.exe
+	@echo "Built Windows CPU binaries: ds4.exe ds4-server.exe ds4-bench.exe ds4-eval.exe"
+	@echo "(ds4-agent is not built on Windows; GPU backends are unavailable.)"
+
+help:
+	@echo "DS4 build targets (Windows / MinGW64, CPU-only):"
+	@echo "  make            Build ds4.exe, ds4-server.exe, ds4-bench.exe, ds4-eval.exe"
+	@echo "  make clean      Remove build outputs"
+
+ds4.exe: ds4_cli.o ds4_help.o linenoise.o $(WIN_CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(WIN_LDLIBS)
+
+ds4-server.exe: ds4_server.o ds4_help.o ds4_kvstore.o rax.o $(WIN_CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(WIN_LDLIBS)
+
+ds4-bench.exe: ds4_bench.o ds4_help.o $(WIN_CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(WIN_LDLIBS)
+
+ds4-eval.exe: ds4_eval.o ds4_help.o $(WIN_CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(WIN_LDLIBS)
 else
 all: help
 
@@ -242,3 +275,4 @@ q4k-dot-test: tests/test_q4k_dot.c
 
 clean:
 	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test tests/test_q4k_dot *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+	rm -f ds4.exe ds4-server.exe ds4-bench.exe ds4-eval.exe

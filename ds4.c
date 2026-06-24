@@ -24874,6 +24874,27 @@ int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *
         snap->cap = bytes;
     }
 
+#ifdef _WIN32
+    /* MinGW has no fmemopen; serialize to a temp file, then copy the bytes
+     * back into the caller's snapshot buffer. */
+    FILE *fp = tmpfile();
+    if (!fp) {
+        payload_set_err(err, errlen, "failed to open temp stream for session snapshot");
+        return 1;
+    }
+    int rc = ds4_session_save_payload(s, fp, err, errlen);
+    if (rc == 0) {
+        if (fflush(fp) != 0 || fseek(fp, 0, SEEK_SET) != 0 ||
+            fread(snap->ptr, 1, (size_t)bytes, fp) != (size_t)bytes) {
+            payload_set_err(err, errlen, "failed to read back session snapshot");
+            rc = 1;
+        }
+    }
+    fclose(fp);
+    if (rc != 0) return 1;
+    snap->len = bytes;
+    return 0;
+#else
     FILE *fp = fmemopen(snap->ptr, (size_t)bytes, "wb");
     if (!fp) {
         payload_set_err(err, errlen, "failed to open memory stream for session snapshot");
@@ -24887,6 +24908,7 @@ int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *
     if (rc != 0) return 1;
     snap->len = bytes;
     return 0;
+#endif
 }
 
 int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap, char *err, size_t errlen) {
@@ -24903,6 +24925,23 @@ int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap, 
         return 1;
     }
 
+#ifdef _WIN32
+    /* MinGW has no fmemopen; stage the snapshot bytes in a temp file. */
+    FILE *fp = tmpfile();
+    if (!fp) {
+        payload_set_err(err, errlen, "failed to open temp stream for session snapshot restore");
+        return 1;
+    }
+    if (fwrite(snap->ptr, 1, (size_t)snap->len, fp) != (size_t)snap->len ||
+        fflush(fp) != 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        payload_set_err(err, errlen, "failed to stage session snapshot restore");
+        return 1;
+    }
+    const int rc = ds4_session_load_payload(s, fp, snap->len, err, errlen);
+    fclose(fp);
+    return rc;
+#else
     FILE *fp = fmemopen((void *)snap->ptr, (size_t)snap->len, "rb");
     if (!fp) {
         payload_set_err(err, errlen, "failed to open memory stream for session snapshot restore");
@@ -24914,6 +24953,7 @@ int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap, 
         return 1;
     }
     return rc;
+#endif
 }
 
 void ds4_session_snapshot_free(ds4_session_snapshot *snap) {

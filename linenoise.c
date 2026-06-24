@@ -556,6 +556,11 @@ void linenoiseSetMultiLine(int ml) {
 /* Return true if the terminal name is in the list of terminals we know are
  * not able to understand basic escape sequences. */
 static int isUnsupportedTerm(void) {
+#ifdef _WIN32
+    /* No raw-mode VT line editing on the Windows console: use the cooked
+     * prompt+readline path (history navigation/arrow editing disabled). */
+    return 1;
+#else
     char *term = getenv("TERM");
     int j;
 
@@ -563,6 +568,7 @@ static int isUnsupportedTerm(void) {
     for (j = 0; unsupported_term[j]; j++)
         if (!strcasecmp(term,unsupported_term[j])) return 1;
     return 0;
+#endif
 }
 
 static void linenoiseMakeRawMode(struct termios *raw) {

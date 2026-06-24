@@ -3,6 +3,11 @@
 /ds4-bench
 /ds4-eval
 /ds4-agent
+/ds4.exe
+/ds4-server.exe
+/ds4-bench.exe
+/ds4-eval.exe
+/winbuild/
 /ds4_native
 /ds4_server_test
 /ds4_test
