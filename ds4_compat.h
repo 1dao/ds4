@@ -31,6 +31,22 @@
 #define NOMINMAX
 #endif
 
+/* MSVC: provide ssize_t and force 64-bit off_t BEFORE any CRT header defines
+ * them (MSVC ignores _FILE_OFFSET_BITS). MinGW already has these. */
+#if defined(_MSC_VER)
+#ifndef _SSIZE_T_DEFINED
+#define _SSIZE_T_DEFINED
+typedef __int64 ssize_t;
+#endif
+#ifndef _OFF_T_DEFINED
+#define _OFF_T_DEFINED
+typedef __int64 _off_t;
+typedef __int64 off_t;
+#endif
+/* GCC thread-local keyword used in ds4.c -> MSVC equivalent. */
+#define __thread __declspec(thread)
+#endif
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -48,6 +64,17 @@
 #include <direct.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+
+/* MSVC: route stat()/fstat() and ftello()/fseeko() to their 64-bit forms so
+ * >2GB GGUF files map and seek correctly. Defined AFTER <sys/stat.h> so the
+ * header's own (32-bit) struct/function declarations stay intact; subsequent
+ * source-level uses of `struct stat`/stat/fstat then pick up `_stat64`. */
+#if defined(_MSC_VER)
+#define stat   _stat64
+#define fstat  _fstat64
+#define ftello _ftelli64
+#define fseeko _fseeki64
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -273,7 +300,17 @@ static inline int dprintf(int fd, const char *fmt, ...) {
     return (int)_write(fd, buf, (unsigned)n);
 }
 
-/* mkstemp is provided by MinGW-w64's stdlib.h. */
+/* mkstemp: provided by MinGW-w64's stdlib.h; MSVC needs a shim. */
+#if defined(_MSC_VER)
+static inline int mkstemp(char *tmpl) {
+    if (_mktemp_s(tmpl, strlen(tmpl) + 1) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return _open(tmpl, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY,
+                 _S_IREAD | _S_IWRITE);
+}
+#endif
 
 /* macOS-only clock id used by ds4_eval; fall back to the monotonic clock. */
 #ifndef CLOCK_UPTIME_RAW
@@ -286,6 +323,91 @@ static inline struct tm *localtime_r(const time_t *timep, struct tm *result) {
     if (localtime_s(result, timep) != 0) return NULL;
     return result;
 }
+
+#ifndef PATH_MAX
+#define PATH_MAX 1024
+#endif
+
+#if defined(_MSC_VER)
+typedef unsigned int useconds_t;
+#ifndef _MODE_T_DEFINED
+#define _MODE_T_DEFINED
+typedef unsigned short mode_t;
+#endif
+#ifndef umask
+#define umask(m) _umask(m)
+#endif
+/* POSIX permission bits (Windows only honors user read/write). Values exist so
+ * umask()/fchmod() calls compile; the group/other bits are effectively ignored. */
+#ifndef S_IRUSR
+#define S_IRUSR 0400
+#define S_IWUSR 0200
+#define S_IXUSR 0100
+#define S_IRWXU 0700
+#define S_IRGRP 0040
+#define S_IWGRP 0020
+#define S_IXGRP 0010
+#define S_IRWXG 0070
+#define S_IROTH 0004
+#define S_IWOTH 0002
+#define S_IXOTH 0001
+#define S_IRWXO 0007
+#endif
+#endif /* _MSC_VER */
+
+/* MSVC has no clock_gettime/gettimeofday/CLOCK_*; MinGW provides them. */
+#if defined(_MSC_VER)
+#ifndef CLOCK_REALTIME
+#define CLOCK_REALTIME  0
+#define CLOCK_MONOTONIC 1
+typedef int clockid_t;
+#endif
+
+static inline int clock_gettime(int clk_id, struct timespec *ts) {
+    if (!ts) return -1;
+    if (clk_id == CLOCK_MONOTONIC) {
+        static LARGE_INTEGER freq;
+        LARGE_INTEGER now;
+        if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&now);
+        ts->tv_sec  = (time_t)(now.QuadPart / freq.QuadPart);
+        ts->tv_nsec = (long)(((now.QuadPart % freq.QuadPart) * 1000000000LL) / freq.QuadPart);
+    } else {
+        FILETIME ft;
+        ULARGE_INTEGER u;
+        GetSystemTimeAsFileTime(&ft);
+        u.LowPart = ft.dwLowDateTime;
+        u.HighPart = ft.dwHighDateTime;
+        unsigned long long t = u.QuadPart - 116444736000000000ULL; /* FILETIME -> Unix, 100ns */
+        ts->tv_sec  = (time_t)(t / 10000000ULL);
+        ts->tv_nsec = (long)((t % 10000000ULL) * 100);
+    }
+    return 0;
+}
+
+static inline int nanosleep(const struct timespec *req, struct timespec *rem) {
+    (void)rem;
+    if (!req) return -1;
+    Sleep((DWORD)((unsigned long long)req->tv_sec * 1000ULL +
+                  (unsigned long long)req->tv_nsec / 1000000ULL));
+    return 0;
+}
+
+struct timezone { int tz_minuteswest; int tz_dsttime; };
+static inline int gettimeofday(struct timeval *tv, void *tz) {
+    (void)tz;
+    if (!tv) return -1;
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    unsigned long long t = u.QuadPart - 116444736000000000ULL;
+    tv->tv_sec  = (long)(t / 10000000ULL);
+    tv->tv_usec = (long)((t % 10000000ULL) / 10);
+    return 0;
+}
+#endif /* _MSC_VER */
 
 /* ===================================================================== */
 /* <fcntl.h>  flags + no-op fcntl()                                      */
@@ -392,14 +514,23 @@ static inline void ds4_net_cleanup(void) {
     WSACleanup();
 }
 
-/* Initialize Winsock before main() so the HTTP server's socket calls work
- * without editing each binary's main(). WSAStartup is reference-counted and
- * the OS releases everything at process exit, so the per-translation-unit
- * duplicate calls this produces are harmless. */
-static void __attribute__((constructor)) ds4_winsock_autostart(void) {
+/* Run WSAStartup before main() in every binary, so the HTTP server's socket
+ * calls work without editing any main(). The hook is registered per
+ * translation unit with internal linkage (each TU that includes this header
+ * gets its own); WSAStartup is reference-counted and the OS releases
+ * everything at process exit, so the duplicate calls are harmless. */
+static void ds4_winsock_autostart(void) {
     WSADATA wsa;
     (void)WSAStartup(MAKEWORD(2, 2), &wsa);
 }
+#if defined(_MSC_VER)
+#pragma section(".CRT$XCU", read)
+__declspec(allocate(".CRT$XCU"))
+static void (*ds4_winsock_autostart_ptr)(void) = ds4_winsock_autostart;
+#elif defined(__GNUC__)
+__attribute__((constructor))
+static void ds4_winsock_autostart_ctor(void) { ds4_winsock_autostart(); }
+#endif
 
 /* ===================================================================== */
 /* <sys/wait.h>  (process control unsupported on Windows)                */
